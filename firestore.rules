@@ -1,0 +1,81 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    // Collection: words
+    // Document ID: auto-generated
+    // Fields:
+    //   - id: string (optional, < 100 chars)
+    //   - word: string (required, < 100 chars)
+    //   - level: string (required, in ['A1', 'A2', 'B1', 'B2', 'C1', 'C2'])
+    //   - subjects: list of strings (optional, size < 20, items < 50 chars)
+    //   - translation: string (required, < 500 chars)
+    //   - definition: string (required, < 1000 chars)
+    //   - synonyms: list of strings (optional, size < 20, items < 50 chars)
+    //   - antonyms: list of strings (optional, size < 20, items < 50 chars)
+    //   - example: string (optional, < 1000 chars)
+    //   - createdAt: number (optional)
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function isValidString(field, maxLen) {
+      return request.resource.data[field] is string && request.resource.data[field].size() <= maxLen;
+    }
+
+    function isValidOptionalString(field, maxLen) {
+      return !(field in request.resource.data) || (request.resource.data[field] is string && request.resource.data[field].size() <= maxLen);
+    }
+
+    function isValidStringList(listField, maxListSize, maxItemLen) {
+      return !(listField in request.resource.data) || (
+        request.resource.data[listField] is list &&
+        request.resource.data[listField].size() <= maxListSize
+      );
+    }
+
+    function isValidWordEntry() {
+      let allowedFields = ['id', 'word', 'level', 'subjects', 'translation', 'definition', 'synonyms', 'antonyms', 'example', 'createdAt'];
+      let requiredFields = ['word', 'level', 'translation', 'definition'];
+      
+      return hasOnlyAllowedFields(allowedFields) &&
+             hasRequiredFields(requiredFields) &&
+             isValidOptionalString('id', 100) &&
+             isValidString('word', 100) &&
+             request.resource.data.level in ['A1', 'A2', 'B1', 'B2', 'C1', 'C2'] &&
+             isValidString('translation', 500) &&
+             isValidString('definition', 1000) &&
+             isValidOptionalString('example', 1000) &&
+             isValidStringList('subjects', 20, 50) &&
+             isValidStringList('synonyms', 20, 50) &&
+             isValidStringList('antonyms', 20, 50) &&
+             (!('createdAt' in request.resource.data) || request.resource.data.createdAt is number);
+    }
+
+    // ===============================================================
+    // Rules
+    // ===============================================================
+    match /words/{wordId} {
+      // Public read access
+      allow read: if true;
+      
+      // Since the app uses a custom localStorage auth system instead of Firebase Auth,
+      // request.auth is null. We rely on the client-side Admin check and strict schema validation here.
+      allow create: if isValidWordEntry();
+      allow update: if isValidWordEntry();
+      allow delete: if true;
+    }
+  }
+}

@@ -4,11 +4,20 @@
  */
 
 import React, { useState, useEffect, useMemo, useRef } from "react";
-import { Plus, Pencil, Save, X, BookOpen, Search, Trash2, ChevronRight, ChevronDown, GraduationCap, Upload, FileText, CheckCircle2, AlertCircle, Loader2, Book, CheckCircle, XCircle, MessageSquare, Layers, Tag, Sparkles } from "lucide-react";
+import { Plus, Pencil, Save, X, BookOpen, Search, Trash2, ChevronRight, ChevronDown, GraduationCap, Upload, FileText, CheckCircle2, AlertCircle, Loader2, Book, CheckCircle, XCircle, MessageSquare, Layers, Tag, Sparkles, Shield } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { GoogleGenAI, Type } from "@google/genai";
 import Papa from "papaparse";
 import * as XLSX from "xlsx";
+import { initializeApp } from 'firebase/app';
+import { getFirestore, collection, onSnapshot, doc, setDoc, deleteDoc, writeBatch, query, orderBy, initializeFirestore } from 'firebase/firestore';
+import firebaseConfig from '../firebase-applet-config.json';
+
+// --- Firebase Initialization ---
+const app = initializeApp(firebaseConfig);
+const db = initializeFirestore(app, {
+  experimentalForceLongPolling: true
+}, firebaseConfig.firestoreDatabaseId);
 
 // --- AI Initialization ---
 const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
@@ -28,6 +37,7 @@ interface WordEntry {
   synonyms: string[];
   antonyms: string[];
   example: string;
+  createdAt?: number;
 }
 
 // --- Constants ---
@@ -117,29 +127,7 @@ const EMPTY_WORD: Omit<WordEntry, "id"> = {
 
 // --- Storage Helpers ---
 
-function loadData(): WordEntry[] {
-  if (typeof window === "undefined") return SEED_DATA.map(w => ({ ...w, id: String(w.id) }));
-  try {
-    const s = localStorage.getItem("ielts_dict_v2");
-    const data = s ? JSON.parse(s) : SEED_DATA;
-    // Migration: ensure subjects exists and id is string
-    return data.map((w: any) => ({
-      ...w,
-      id: String(w.id || crypto.randomUUID()),
-      subjects: w.subjects || []
-    }));
-  } catch {
-    return SEED_DATA.map(w => ({ ...w, id: String(w.id) }));
-  }
-}
-
-function saveData(data: WordEntry[]) {
-  try {
-    localStorage.setItem("ielts_dict_v2", JSON.stringify(data));
-  } catch (e) {
-    console.error("Failed to save to localStorage", e);
-  }
-}
+// Removed local storage helpers in favor of Firebase
 
 // --- Components ---
 
@@ -1021,42 +1009,62 @@ function ImportModal({ onClose, onImport }: { onClose: () => void; onImport: (wo
     // --- Batch Subject Categorization ---
     const wordsToCategorize = importedWords.filter(w => w.subjects.length === 0);
     if (wordsToCategorize.length > 0 && !cancelRef.current) {
-      try {
-        const wordList = wordsToCategorize.map(w => w.word).join(", ");
-        const prompt = `Analyze these English words and assign each one to the MOST RELEVANT category from this list: ${SUBJECTS.join(", ")}.
+      const chunkSize = 20;
+      for (let i = 0; i < wordsToCategorize.length; i += chunkSize) {
+        if (cancelRef.current) break;
+        const chunk = wordsToCategorize.slice(i, i + chunkSize);
         
-        STRICT INSTRUCTIONS:
-        1. If a word is technical or industry-specific (e.g., geology, mining, engineering, medicine, legal terms), you MUST prioritize assigning it to WORK, SCIENCE-TECHNOLOGY, HEALTH, or LAW-CRIME respectively.
-        2. For general academic or professional terms, prefer WORK or EDUCATION-STUDY.
-        3. Return a JSON object where keys are the words and values are the category names.
+        let retries = 3;
+        let success = false;
         
-        Words: ${wordList}`;
+        while (retries > 0 && !success && !cancelRef.current) {
+          try {
+            const wordList = chunk.map(w => w.word).join(", ");
+            const prompt = `Analyze these English words and assign each one to the MOST RELEVANT category from this list: ${SUBJECTS.join(", ")}.
+            
+            STRICT INSTRUCTIONS:
+            1. If a word is technical or industry-specific (e.g., geology, mining, engineering, medicine, legal terms), you MUST prioritize assigning it to WORK, SCIENCE-TECHNOLOGY, HEALTH, or LAW-CRIME respectively.
+            2. For general academic or professional terms, prefer WORK or EDUCATION-STUDY.
+            3. Return a JSON object where keys are the words and values are the category names.
+            
+            Words: ${wordList}`;
 
-        const response = await ai.models.generateContent({
-          model,
-          contents: prompt,
-          config: {
-            responseMimeType: "application/json",
-            responseSchema: {
-              type: Type.OBJECT,
-              additionalProperties: { type: Type.STRING }
+            const response = await ai.models.generateContent({
+              model,
+              contents: prompt,
+              config: {
+                responseMimeType: "application/json",
+                responseSchema: {
+                  type: Type.OBJECT,
+                  additionalProperties: { type: Type.STRING }
+                }
+              }
+            });
+
+            const categorization = JSON.parse(response.text);
+            importedWords.forEach(w => {
+              if (w.subjects.length === 0 && categorization[w.word]) {
+                const cat = categorization[w.word];
+                const matched = getSubjectMatch(cat);
+                if (matched) {
+                  w.subjects = [matched];
+                  setProgress(prev => ({ ...prev, subjects: prev.subjects + 1 }));
+                }
+              }
+            });
+            success = true;
+            await sleep(2000); // Delay between chunks
+          } catch (err: any) {
+            if (err?.message?.includes("429") || err?.status === "RESOURCE_EXHAUSTED") {
+              console.warn(`Rate limit hit during batch categorization. Retrying in 10s...`);
+              await sleep(10000);
+              retries--;
+            } else {
+              console.error("Batch categorization failed", err);
+              break;
             }
           }
-        });
-
-        const categorization = JSON.parse(response.text);
-        importedWords.forEach(w => {
-          if (w.subjects.length === 0 && categorization[w.word]) {
-            const cat = categorization[w.word];
-            const matched = getSubjectMatch(cat);
-            if (matched) {
-              w.subjects = [matched];
-              setProgress(prev => ({ ...prev, subjects: prev.subjects + 1 }));
-            }
-          }
-        });
-      } catch (err) {
-        console.error("Batch categorization failed", err);
+        }
       }
     }
 
@@ -1377,42 +1385,74 @@ function ImportModal({ onClose, onImport }: { onClose: () => void; onImport: (wo
 // --- Main App ---
 
 function DictionaryApp({ isAdmin }: { isAdmin: boolean }) {
-  const [words, setWords] = useState<WordEntry[]>(loadData);
+  const [words, setWords] = useState<WordEntry[]>([]);
   const [level, setLevel] = useState<Level | "All">("All");
   const [selectedSubjects, setSelectedSubjects] = useState<string[]>([]);
   const [search, setSearch] = useState("");
   const [modal, setModal] = useState(false);
   const [importModal, setImportModal] = useState(false);
   const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>({ levels: true, subjects: true });
+  const [isLoading, setIsLoading] = useState(true);
+  const [isOffline, setIsOffline] = useState(false);
 
   useEffect(() => {
-    saveData(words);
-  }, [words]);
+    const q = query(collection(db, 'words'), orderBy('createdAt', 'desc'));
+    const unsubscribe = onSnapshot(q, { includeMetadataChanges: true }, (snapshot) => {
+      const wordsData = snapshot.docs.map(doc => ({
+        ...doc.data(),
+        id: doc.id
+      })) as WordEntry[];
+      console.log("Total words found in DB:", wordsData.length, "From Cache:", snapshot.metadata.fromCache);
+      setWords(wordsData);
+      setIsOffline(snapshot.metadata.fromCache);
+      setIsLoading(false);
+    }, (error) => {
+      console.error("Error fetching words:", error);
+      setIsLoading(false);
+    });
 
-  const update = (updated: WordEntry) => setWords((ws) => ws.map((w) => (w.id === updated.id ? updated : w)));
-  const remove = (id: string) => setWords((ws) => ws.filter((w) => w.id !== id));
-  const add = (w: WordEntry) => {
-    setWords((ws) => {
-      const existing = ws.find(x => x.word.toLowerCase() === w.word.toLowerCase());
-      if (existing) {
-        return ws.map(x => x.id === existing.id ? { ...existing, ...w, id: existing.id } : x);
-      }
-      return [w, ...ws];
-    });
+    return () => unsubscribe();
+  }, []);
+
+  const update = async (updated: WordEntry) => {
+    try {
+      await setDoc(doc(db, 'words', updated.id), updated);
+    } catch (error) {
+      console.error("Error updating word:", error);
+    }
   };
-  const addBatch = (newWords: WordEntry[]) => {
-    setWords((ws) => {
-      const merged = [...ws];
+
+  const remove = async (id: string) => {
+    try {
+      await deleteDoc(doc(db, 'words', id));
+    } catch (error) {
+      console.error("Error deleting word:", error);
+    }
+  };
+
+  const add = async (w: WordEntry) => {
+    try {
+      // Use the provided ID or generate a new one
+      const idToUse = w.id || crypto.randomUUID();
+      const wordToSave = { ...w, id: idToUse, createdAt: Date.now() };
+      await setDoc(doc(db, 'words', idToUse), wordToSave);
+    } catch (error) {
+      console.error("Error adding word:", error);
+    }
+  };
+
+  const addBatch = async (newWords: WordEntry[]) => {
+    try {
+      const batch = writeBatch(db);
       newWords.forEach(nw => {
-        const idx = merged.findIndex(x => x.word.toLowerCase() === nw.word.toLowerCase());
-        if (idx !== -1) {
-          merged[idx] = { ...merged[idx], ...nw, id: merged[idx].id };
-        } else {
-          merged.unshift(nw);
-        }
+        const idToUse = nw.id || crypto.randomUUID();
+        const wordRef = doc(db, 'words', idToUse);
+        batch.set(wordRef, { ...nw, id: idToUse, createdAt: Date.now() });
       });
-      return merged;
-    });
+      await batch.commit();
+    } catch (error) {
+      console.error("Error adding batch of words:", error);
+    }
   };
 
   const toggleSubject = (s: string) => {
@@ -1586,6 +1626,17 @@ function DictionaryApp({ isAdmin }: { isAdmin: boolean }) {
 
       {/* Main Content */}
       <main className="flex-1 overflow-y-auto">
+        {isOffline && (
+          <div className="bg-amber-50 border-b border-amber-200 px-6 py-3 flex items-center justify-between">
+            <div className="flex items-center gap-3 text-amber-800">
+              <AlertCircle size={18} className="shrink-0" />
+              <p className="text-sm font-medium">
+                <strong>Connection Blocked:</strong> Your browser or network is blocking the connection to the database. 
+                <span className="hidden md:inline"> To fix this, click the <strong>"Open in New Tab"</strong> icon at the top right of the preview window, or disable your adblocker.</span>
+              </p>
+            </div>
+          </div>
+        )}
         <div className="max-w-5xl mx-auto px-6 py-12">
           {/* Header Section */}
           <div className="flex flex-col md:flex-row md:items-end justify-between gap-6 mb-12">
@@ -1614,7 +1665,19 @@ function DictionaryApp({ isAdmin }: { isAdmin: boolean }) {
 
           {/* Grid */}
           <AnimatePresence mode="popLayout">
-            {filtered.length === 0 ? (
+            {isLoading ? (
+              <motion.div
+                initial={{ opacity: 0, scale: 0.9 }}
+                animate={{ opacity: 1, scale: 1 }}
+                className="flex flex-col items-center justify-center py-32 text-center"
+              >
+                <Loader2 size={64} className="text-blue-600 animate-spin mb-6" />
+                <h3 className="text-2xl font-black text-slate-900 mb-2">Loading Dictionary...</h3>
+                <p className="text-slate-500 max-w-xs mx-auto font-medium">
+                  Fetching the latest vocabulary from the cloud.
+                </p>
+              </motion.div>
+            ) : filtered.length === 0 ? (
               <motion.div
                 initial={{ opacity: 0, scale: 0.9 }}
                 animate={{ opacity: 1, scale: 1 }}
@@ -1669,21 +1732,78 @@ function DictionaryApp({ isAdmin }: { isAdmin: boolean }) {
 import { Routes, Route, Navigate, useNavigate } from "react-router-dom";
 
 function Login({ onLogin }: { onLogin: (email: string, role: string) => void }) {
+  const [isSignUp, setIsSignUp] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [error, setError] = useState(false);
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [error, setError] = useState("");
+  const [isShaking, setIsShaking] = useState(false);
+
+  const triggerError = (msg: string) => {
+    setError(msg);
+    setIsShaking(true);
+    setTimeout(() => setIsShaking(false), 500);
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const validPassword = (import.meta as any).env.VITE_AUTH_KEY || "admin123";
-    const adminEmail = (import.meta as any).env.VITE_ADMIN_EMAIL || "bymhi9905@gmail.com";
+    setError("");
 
-    if (password === validPassword) {
-      const role = email === adminEmail ? "admin" : "user";
-      onLogin(email, role);
+    // @ts-ignore - Vite replaces this statically
+    const envAuthKey = import.meta.env.VITE_AUTH_KEY;
+    // @ts-ignore
+    const envAdminEmail = import.meta.env.VITE_ADMIN_EMAIL;
+
+    const adminPassword = envAuthKey || "admin123";
+    const adminEmail = (envAdminEmail || "bymhi9905@gmail.com").toLowerCase().trim();
+    const inputEmail = email.toLowerCase().trim();
+
+    if (isSignUp) {
+      if (inputEmail === adminEmail) {
+        triggerError("Admin account cannot be created here. Please Sign In.");
+        return;
+      }
+
+      if (password !== confirmPassword) {
+        triggerError("Passwords do not match");
+        return;
+      }
+      
+      // Mock Database for Users (Replace with Firebase/Supabase later)
+      const usersStr = localStorage.getItem('dict_registered_users');
+      const users = usersStr ? JSON.parse(usersStr) : [];
+      
+      if (users.find((u: any) => u.email.toLowerCase() === inputEmail)) {
+        triggerError("Account already exists");
+        return;
+      }
+      
+      // Save new user
+      users.push({ email: inputEmail, password });
+      localStorage.setItem('dict_registered_users', JSON.stringify(users));
+      
+      // Default role to USER
+      onLogin(inputEmail, "user");
     } else {
-      setError(true);
-      setTimeout(() => setError(false), 500);
+      // Sign In Logic
+      if (inputEmail === adminEmail) {
+        if (password === adminPassword) {
+          onLogin(inputEmail, "admin");
+        } else {
+          triggerError("Invalid Admin Credentials");
+        }
+        return;
+      }
+      
+      const usersStr = localStorage.getItem('dict_registered_users');
+      const users = usersStr ? JSON.parse(usersStr) : [];
+      const user = users.find((u: any) => u.email.toLowerCase() === inputEmail && u.password === password);
+      
+      if (user) {
+        onLogin(inputEmail, "user");
+      } else {
+        triggerError("Invalid Credentials");
+      }
     }
   };
 
@@ -1695,8 +1815,12 @@ function Login({ onLogin }: { onLogin: (email: string, role: string) => void }) 
             <BookOpen size={32} className="text-blue-600" />
           </div>
         </div>
-        <h2 className="text-2xl font-black text-slate-900 text-center mb-2">Welcome Back</h2>
-        <p className="text-slate-500 text-center mb-8 font-medium">Enter your credentials to access the dictionary.</p>
+        <h2 className="text-2xl font-black text-slate-900 text-center mb-2">
+          {isSignUp ? "Create Account" : "Welcome Back"}
+        </h2>
+        <p className="text-slate-500 text-center mb-8 font-medium">
+          {isSignUp ? "Sign up to start saving words." : "Enter your credentials to access the dictionary."}
+        </p>
         
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
@@ -1716,45 +1840,101 @@ function Login({ onLogin }: { onLogin: (email: string, role: string) => void }) 
               type="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              className={`w-full px-4 py-3 bg-slate-50 border rounded-xl focus:ring-2 outline-none transition-all ${error ? 'border-red-500 focus:ring-red-500 animate-shake' : 'border-slate-200 focus:ring-blue-500'}`}
+              className={`w-full px-4 py-3 bg-slate-50 border rounded-xl focus:ring-2 outline-none transition-all ${isShaking ? 'border-red-500 focus:ring-red-500 animate-shake' : 'border-slate-200 focus:ring-blue-500'}`}
               placeholder="••••••••"
               required
             />
-            {error && <p className="text-red-500 text-xs font-bold mt-2">Invalid Credentials</p>}
           </div>
+          
+          {isSignUp && (
+            <motion.div
+              initial={{ opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: 'auto' }}
+              exit={{ opacity: 0, height: 0 }}
+            >
+              <label className="block text-sm font-bold text-slate-700 mb-1">Confirm Password</label>
+              <input
+                type="password"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                className={`w-full px-4 py-3 bg-slate-50 border rounded-xl focus:ring-2 outline-none transition-all ${isShaking ? 'border-red-500 focus:ring-red-500 animate-shake' : 'border-slate-200 focus:ring-blue-500'}`}
+                placeholder="••••••••"
+                required={isSignUp}
+              />
+            </motion.div>
+          )}
+
+          {error && <p className="text-red-500 text-xs font-bold mt-2 text-center">{error}</p>}
+          
           <button
             type="submit"
             className="w-full bg-blue-600 text-white font-bold py-3 rounded-xl hover:bg-blue-700 transition-colors mt-4"
           >
-            Sign In
+            {isSignUp ? "Create Account" : "Sign In"}
           </button>
         </form>
+
+        <div className="mt-6 text-center">
+          <button 
+            type="button" 
+            onClick={() => { setIsSignUp(!isSignUp); setError(""); setPassword(""); setConfirmPassword(""); }} 
+            className="text-sm text-blue-600 font-bold hover:underline"
+          >
+            {isSignUp ? "Already have an account? Sign In" : "Don't have an account? Sign Up"}
+          </button>
+        </div>
       </div>
     </div>
   );
 }
 
+const SUPER_ADMIN = 'bymhi9905@gmail.com';
+
 export default function App() {
   const navigate = useNavigate();
   const [user, setUser] = useState<{email: string, role: string} | null>(() => {
-    const saved = localStorage.getItem('dict_user');
-    return saved ? JSON.parse(saved) : null;
+    const saved = localStorage.getItem('atomic_user_role') || localStorage.getItem('dict_user');
+    if (saved) {
+      const parsed = JSON.parse(saved);
+      if (parsed.email?.toLowerCase().trim() === SUPER_ADMIN) {
+        parsed.role = 'admin';
+      }
+      return parsed;
+    }
+    return null;
   });
 
   const handleLogin = (email: string, role: string) => {
-    const userData = { email, role };
+    const isSuperAdmin = email.toLowerCase().trim() === SUPER_ADMIN;
+    
+    // Strict security guard: Only the exact admin email gets the admin role.
+    // Everyone else is forced to be a 'user' (student).
+    const finalRole = isSuperAdmin ? "admin" : "user";
+    
+    const userData = { email, role: finalRole };
     setUser(userData);
-    localStorage.setItem('dict_user', JSON.stringify(userData));
+    localStorage.setItem('atomic_user_role', JSON.stringify(userData));
+    if (isSuperAdmin) {
+      localStorage.setItem('isAdmin', 'true');
+    } else {
+      localStorage.removeItem('isAdmin');
+    }
     navigate('/');
   };
 
   const handleLogout = () => {
     setUser(null);
+    localStorage.removeItem('atomic_user_role');
     localStorage.removeItem('dict_user');
+    localStorage.removeItem('isAdmin');
     navigate('/login');
   };
 
-  const isAdmin = user?.role === 'admin';
+  // Global Admin Override
+  const isAdmin = user?.role === 'admin' || user?.email?.toLowerCase().trim() === SUPER_ADMIN || localStorage.getItem('isAdmin') === 'true';
+
+  // Debug Console Log
+  console.log("Current User:", user?.email, "Is Admin:", isAdmin);
 
   return (
     <>
@@ -1767,7 +1947,12 @@ export default function App() {
             </div>
             <div className="flex flex-col">
               <span className="text-xs font-bold text-slate-900">{user.email.split('@')[0]}</span>
-              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">{isAdmin ? 'Admin' : 'Student'}</span>
+              <div className="flex items-center gap-1">
+                <span className={`text-[10px] font-bold uppercase tracking-wider ${isAdmin ? 'text-amber-500' : 'text-slate-400'}`}>
+                  {isAdmin ? 'ADMIN MODE' : 'Student'}
+                </span>
+                {isAdmin && <Shield size={10} className="text-amber-500" />}
+              </div>
             </div>
             <button onClick={handleLogout} className="ml-2 text-slate-400 hover:text-red-600 transition-colors" title="Sign Out">
               <X size={16} />

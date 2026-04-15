@@ -1,0 +1,26 @@
+{
+  "entities": {
+    "WordEntry": {
+      "title": "WordEntry",
+      "description": "A dictionary word entry",
+      "type": "object",
+      "properties": {
+        "word": { "type": "string", "description": "The word itself" },
+        "level": { "type": "string", "enum": ["A1", "A2", "B1", "B2", "C1", "C2"], "description": "CEFR level" },
+        "subjects": { "type": "array", "items": { "type": "string" }, "description": "List of subjects" },
+        "translation": { "type": "string", "description": "Translation of the word" },
+        "definition": { "type": "string", "description": "Definition of the word" },
+        "synonyms": { "type": "array", "items": { "type": "string" }, "description": "List of synonyms" },
+        "antonyms": { "type": "array", "items": { "type": "string" }, "description": "List of antonyms" },
+        "example": { "type": "string", "description": "Example sentence" }
+      },
+      "required": ["word", "level", "translation", "definition"]
+    }
+  },
+  "firestore": {
+    "/words/{wordId}": {
+      "schema": { "$ref": "#/entities/WordEntry" },
+      "description": "The collection of dictionary words"
+    }
+  }
+}
