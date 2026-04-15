@@ -157,26 +157,6 @@ function TagList({ items, color }: { items: string[]; color: string }) {
   );
 }
 
-function EditableTagList({ values, onChange, color }: { values: string[]; onChange: (v: string[]) => void; color: string }) {
-  return (
-    <div className="flex flex-wrap gap-2">
-      {values.map((v, i) => (
-        <input
-          key={i}
-          value={v}
-          onChange={(e) => {
-            const n = [...values];
-            n[i] = e.target.value;
-            onChange(n);
-          }}
-          placeholder={`Tag ${i + 1}`}
-          className="border border-gray-200 rounded-lg px-2 py-1 text-xs w-24 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none transition-all"
-        />
-      ))}
-    </div>
-  );
-}
-
 function Row({ editing, view, edit }: { editing: boolean; view: React.ReactNode; edit: React.ReactNode }) {
   return (
     <div className="min-h-[1.5rem]">{editing ? edit : view}</div>
@@ -187,28 +167,83 @@ interface WordCardProps {
   entry: WordEntry;
   onSave: (w: WordEntry) => void;
   onDelete: (id: string) => void;
+  isAdmin: boolean;
   key?: React.Key;
 }
 
-function WordCard({ entry, onSave, onDelete }: WordCardProps) {
+function WordCard({ entry, onSave, onDelete, isAdmin }: WordCardProps) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(entry);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [synonymsInput, setSynonymsInput] = useState("");
+  const [antonymsInput, setAntonymsInput] = useState("");
 
   const showSpinner = isRefreshing;
 
   useEffect(() => {
     setDraft(entry);
+    setSynonymsInput(entry.synonyms.join(", "));
+    setAntonymsInput(entry.antonyms.join(", "));
   }, [entry]);
 
   const set = (k: keyof WordEntry, v: any) => setDraft((d) => ({ ...d, [k]: v }));
   const cancel = () => {
     setDraft(entry);
+    setSynonymsInput(entry.synonyms.join(", "));
+    setAntonymsInput(entry.antonyms.join(", "));
     setEditing(false);
   };
   const save = () => {
-    onSave(draft);
+    const updatedDraft = {
+      ...draft,
+      synonyms: synonymsInput.split(",").map(s => s.trim()).filter(Boolean),
+      antonyms: antonymsInput.split(",").map(s => s.trim()).filter(Boolean)
+    };
+    onSave(updatedDraft);
     setEditing(false);
+  };
+
+  const [isSuggesting, setIsSuggesting] = useState(false);
+
+  const suggestSynonymsAntonyms = async () => {
+    if (isSuggesting) return;
+    setIsSuggesting(true);
+    try {
+      const prompt = `Analyze the English word "${draft.word}".
+      
+      TASK:
+      1. Provide at least 3 synonyms.
+      2. Provide at least 3 antonyms.
+      
+      Return valid JSON in this format:
+      {
+        "synonyms": ["word1", "word2", "word3"],
+        "antonyms": ["word1", "word2", "word3"]
+      }`;
+
+      const response = await ai.models.generateContent({
+        model,
+        contents: prompt,
+        config: {
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              synonyms: { type: Type.ARRAY, items: { type: Type.STRING } },
+              antonyms: { type: Type.ARRAY, items: { type: Type.STRING } },
+            }
+          }
+        }
+      });
+
+      const aiData = JSON.parse(response.text);
+      setSynonymsInput((aiData.synonyms || []).join(", "));
+      setAntonymsInput((aiData.antonyms || []).join(", "));
+    } catch (err) {
+      console.error("Failed to suggest synonyms and antonyms", err);
+    } finally {
+      setIsSuggesting(false);
+    }
   };
 
   const refreshWord = async () => {
@@ -369,7 +404,7 @@ function WordCard({ entry, onSave, onDelete }: WordCardProps) {
                 <X size={16} />
               </motion.button>
             </>
-          ) : (
+          ) : isAdmin ? (
             <>
               <motion.button
                 whileHover={{ scale: 1.05 }}
@@ -398,7 +433,7 @@ function WordCard({ entry, onSave, onDelete }: WordCardProps) {
                 <Trash2 size={16} />
               </motion.button>
             </>
-          )}
+          ) : null}
         </div>
       </div>
 
@@ -433,27 +468,53 @@ function WordCard({ entry, onSave, onDelete }: WordCardProps) {
           }
         />
 
-        <div className="grid grid-cols-2 gap-6">
-          <Row
-            editing={editing}
-            view={
+        <div className="grid grid-cols-1 gap-6">
+          {editing ? (
+            <div className="bg-blue-50/50 p-4 rounded-xl border border-blue-100 space-y-4">
+              <div className="flex items-center justify-between mb-2">
+                <h4 className="text-xs font-bold text-blue-800 uppercase tracking-wider">Synonyms & Antonyms</h4>
+                <button
+                  onClick={suggestSynonymsAntonyms}
+                  disabled={isSuggesting}
+                  className="flex items-center gap-1.5 text-xs font-bold bg-white text-blue-600 px-3 py-1.5 rounded-lg shadow-sm border border-blue-200 hover:bg-blue-50 transition-colors disabled:opacity-50"
+                >
+                  {isSuggesting ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
+                  {isSuggesting ? "Suggesting..." : "Suggest with AI"}
+                </button>
+              </div>
+              
+              <div>
+                <label className="block text-[10px] font-bold text-gray-500 uppercase tracking-widest mb-1.5">Synonyms (comma-separated)</label>
+                <input
+                  value={synonymsInput}
+                  onChange={(e) => setSynonymsInput(e.target.value)}
+                  className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500/20 outline-none"
+                  placeholder="e.g. fast, quick, rapid"
+                />
+              </div>
+              
+              <div>
+                <label className="block text-[10px] font-bold text-gray-500 uppercase tracking-widest mb-1.5">Antonyms (comma-separated)</label>
+                <input
+                  value={antonymsInput}
+                  onChange={(e) => setAntonymsInput(e.target.value)}
+                  className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500/20 outline-none"
+                  placeholder="e.g. slow, sluggish"
+                />
+              </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-6">
               <div className="flex items-start gap-3">
                 <CheckCircle size={18} className="text-emerald-400 mt-0.5 shrink-0" />
                 <TagList items={entry.synonyms} color="bg-emerald-50 text-emerald-700 border-emerald-100" />
               </div>
-            }
-            edit={<EditableTagList values={draft.synonyms} onChange={(v) => set("synonyms", v)} color="emerald" />}
-          />
-          <Row
-            editing={editing}
-            view={
               <div className="flex items-start gap-3">
                 <XCircle size={18} className="text-rose-400 mt-0.5 shrink-0" />
                 <TagList items={entry.antonyms} color="bg-rose-50 text-rose-700 border-rose-100" />
               </div>
-            }
-            edit={<EditableTagList values={draft.antonyms} onChange={(v) => set("antonyms", v)} color="rose" />}
-          />
+            </div>
+          )}
         </div>
 
         <Row
@@ -495,16 +556,60 @@ function WordCard({ entry, onSave, onDelete }: WordCardProps) {
 
 function Modal({ onClose, onAdd }: { onClose: () => void; onAdd: (w: WordEntry) => void }) {
   const [form, setForm] = useState<Omit<WordEntry, "id">>(EMPTY_WORD);
+  const [synonymsInput, setSynonymsInput] = useState("");
+  const [antonymsInput, setAntonymsInput] = useState("");
+  const [isSuggesting, setIsSuggesting] = useState(false);
   
   const set = (k: keyof Omit<WordEntry, "id">, v: any) => setForm((f) => ({ ...f, [k]: v }));
   
+  const suggestSynonymsAntonyms = async () => {
+    if (isSuggesting || !form.word.trim()) return;
+    setIsSuggesting(true);
+    try {
+      const prompt = `Analyze the English word "${form.word}".
+      
+      TASK:
+      1. Provide at least 3 synonyms.
+      2. Provide at least 3 antonyms.
+      
+      Return valid JSON in this format:
+      {
+        "synonyms": ["word1", "word2", "word3"],
+        "antonyms": ["word1", "word2", "word3"]
+      }`;
+
+      const response = await ai.models.generateContent({
+        model,
+        contents: prompt,
+        config: {
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              synonyms: { type: Type.ARRAY, items: { type: Type.STRING } },
+              antonyms: { type: Type.ARRAY, items: { type: Type.STRING } },
+            }
+          }
+        }
+      });
+
+      const aiData = JSON.parse(response.text);
+      setSynonymsInput((aiData.synonyms || []).join(", "));
+      setAntonymsInput((aiData.antonyms || []).join(", "));
+    } catch (err) {
+      console.error("Failed to suggest synonyms and antonyms", err);
+    } finally {
+      setIsSuggesting(false);
+    }
+  };
+
   const submit = () => {
     if (!form.word.trim()) return;
     onAdd({
       ...form,
       id: crypto.randomUUID(),
-      synonyms: form.synonyms.map((s) => s.trim()),
-      antonyms: form.antonyms.map((a) => a.trim()),
+      synonyms: synonymsInput.split(",").map(s => s.trim()).filter(Boolean),
+      antonyms: antonymsInput.split(",").map(s => s.trim()).filter(Boolean),
     });
     onClose();
   };
@@ -580,41 +685,37 @@ function Modal({ onClose, onAdd }: { onClose: () => void; onAdd: (w: WordEntry) 
               />
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
-              <div>
-                <label className="block text-[10px] font-bold text-gray-400 uppercase tracking-widest mb-1.5">Synonyms</label>
-                <div className="space-y-2">
-                  {form.synonyms.map((s, i) => (
-                    <input
-                      key={i}
-                      value={s}
-                      onChange={(e) => {
-                        const n = [...form.synonyms];
-                        n[i] = e.target.value;
-                        set("synonyms", n);
-                      }}
-                      className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm outline-none focus:border-emerald-400"
-                      placeholder={`Synonym ${i + 1}`}
-                    />
-                  ))}
-                </div>
+            <div className="bg-blue-50/50 p-4 rounded-xl border border-blue-100 space-y-4">
+              <div className="flex items-center justify-between mb-2">
+                <h4 className="text-xs font-bold text-blue-800 uppercase tracking-wider">Synonyms & Antonyms</h4>
+                <button
+                  onClick={suggestSynonymsAntonyms}
+                  disabled={isSuggesting || !form.word.trim()}
+                  className="flex items-center gap-1.5 text-xs font-bold bg-white text-blue-600 px-3 py-1.5 rounded-lg shadow-sm border border-blue-200 hover:bg-blue-50 transition-colors disabled:opacity-50"
+                >
+                  {isSuggesting ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
+                  {isSuggesting ? "Suggesting..." : "Suggest with AI"}
+                </button>
               </div>
-              <div>
-                <label className="block text-[10px] font-bold text-gray-400 uppercase tracking-widest mb-1.5">Antonyms</label>
-                <div className="space-y-2">
-                  {form.antonyms.map((a, i) => (
-                    <input
-                      key={i}
-                      value={a}
-                      onChange={(e) => {
-                        const n = [...form.antonyms];
-                        n[i] = e.target.value;
-                        set("antonyms", n);
-                      }}
-                      className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm outline-none focus:border-rose-400"
-                      placeholder={`Antonym ${i + 1}`}
-                    />
-                  ))}
+              
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
+                <div>
+                  <label className="block text-[10px] font-bold text-gray-500 uppercase tracking-widest mb-1.5">Synonyms (comma-separated)</label>
+                  <input
+                    value={synonymsInput}
+                    onChange={(e) => setSynonymsInput(e.target.value)}
+                    className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500/20 outline-none"
+                    placeholder="e.g. fast, quick, rapid"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-gray-500 uppercase tracking-widest mb-1.5">Antonyms (comma-separated)</label>
+                  <input
+                    value={antonymsInput}
+                    onChange={(e) => setAntonymsInput(e.target.value)}
+                    className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500/20 outline-none"
+                    placeholder="e.g. slow, sluggish"
+                  />
                 </div>
               </div>
             </div>
@@ -1275,7 +1376,7 @@ function ImportModal({ onClose, onImport }: { onClose: () => void; onImport: (wo
 
 // --- Main App ---
 
-export default function App() {
+function DictionaryApp({ isAdmin }: { isAdmin: boolean }) {
   const [words, setWords] = useState<WordEntry[]>(loadData);
   const [level, setLevel] = useState<Level | "All">("All");
   const [selectedSubjects, setSelectedSubjects] = useState<string[]>([]);
@@ -1462,13 +1563,15 @@ export default function App() {
         </nav>
 
         <div className="p-8 border-t border-slate-100 space-y-4">
-          <button
-            onClick={() => setImportModal(true)}
-            className="w-full flex items-center justify-center gap-2 bg-slate-900 text-white py-3 rounded-xl font-bold hover:bg-slate-800 transition-all shadow-lg shadow-slate-200"
-          >
-            <Upload size={18} />
-            Import CSV
-          </button>
+          {isAdmin && (
+            <button
+              onClick={() => setImportModal(true)}
+              className="w-full flex items-center justify-center gap-2 bg-slate-900 text-white py-3 rounded-xl font-bold hover:bg-slate-800 transition-all shadow-lg shadow-slate-200"
+            >
+              <Upload size={18} />
+              Import CSV
+            </button>
+          )}
           <div className="bg-slate-50 rounded-2xl p-4 flex items-center gap-4">
             <div className="bg-white p-2 rounded-lg shadow-sm">
               <GraduationCap size={20} className="text-blue-600" />
@@ -1533,6 +1636,7 @@ export default function App() {
                     entry={w} 
                     onSave={update} 
                     onDelete={remove} 
+                    isAdmin={isAdmin}
                   />
                 ))}
               </motion.div>
@@ -1542,14 +1646,16 @@ export default function App() {
       </main>
 
       {/* Mobile FAB */}
-      <motion.button
-        whileHover={{ scale: 1.1, rotate: 90 }}
-        whileTap={{ scale: 0.9 }}
-        onClick={() => setModal(true)}
-        className="fixed bottom-8 right-8 w-16 h-16 bg-blue-600 text-white rounded-2xl shadow-2xl shadow-blue-400/40 flex items-center justify-center z-40"
-      >
-        <Plus size={32} />
-      </motion.button>
+      {isAdmin && (
+        <motion.button
+          whileHover={{ scale: 1.1, rotate: 90 }}
+          whileTap={{ scale: 0.9 }}
+          onClick={() => setModal(true)}
+          className="fixed bottom-8 right-8 w-16 h-16 bg-blue-600 text-white rounded-2xl shadow-2xl shadow-blue-400/40 flex items-center justify-center z-40"
+        >
+          <Plus size={32} />
+        </motion.button>
+      )}
 
       {/* Modals */}
       <AnimatePresence>
@@ -1557,5 +1663,132 @@ export default function App() {
         {importModal && <ImportModal onClose={() => setImportModal(false)} onImport={addBatch} />}
       </AnimatePresence>
     </div>
+  );
+}
+
+import { Routes, Route, Navigate, useNavigate } from "react-router-dom";
+
+function Login({ onLogin }: { onLogin: (email: string, role: string) => void }) {
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState(false);
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const validPassword = (import.meta as any).env.VITE_AUTH_KEY || "admin123";
+    const adminEmail = (import.meta as any).env.VITE_ADMIN_EMAIL || "bymhi9905@gmail.com";
+
+    if (password === validPassword) {
+      const role = email === adminEmail ? "admin" : "user";
+      onLogin(email, role);
+    } else {
+      setError(true);
+      setTimeout(() => setError(false), 500);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-4">
+      <div className="bg-white p-8 rounded-2xl shadow-xl max-w-md w-full border border-slate-100">
+        <div className="flex justify-center mb-6">
+          <div className="bg-blue-100 p-3 rounded-full">
+            <BookOpen size={32} className="text-blue-600" />
+          </div>
+        </div>
+        <h2 className="text-2xl font-black text-slate-900 text-center mb-2">Welcome Back</h2>
+        <p className="text-slate-500 text-center mb-8 font-medium">Enter your credentials to access the dictionary.</p>
+        
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <div>
+            <label className="block text-sm font-bold text-slate-700 mb-1">Email Address</label>
+            <input
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none transition-all"
+              placeholder="you@example.com"
+              required
+            />
+          </div>
+          <div>
+            <label className="block text-sm font-bold text-slate-700 mb-1">Password</label>
+            <input
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              className={`w-full px-4 py-3 bg-slate-50 border rounded-xl focus:ring-2 outline-none transition-all ${error ? 'border-red-500 focus:ring-red-500 animate-shake' : 'border-slate-200 focus:ring-blue-500'}`}
+              placeholder="••••••••"
+              required
+            />
+            {error && <p className="text-red-500 text-xs font-bold mt-2">Invalid Credentials</p>}
+          </div>
+          <button
+            type="submit"
+            className="w-full bg-blue-600 text-white font-bold py-3 rounded-xl hover:bg-blue-700 transition-colors mt-4"
+          >
+            Sign In
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+export default function App() {
+  const navigate = useNavigate();
+  const [user, setUser] = useState<{email: string, role: string} | null>(() => {
+    const saved = localStorage.getItem('dict_user');
+    return saved ? JSON.parse(saved) : null;
+  });
+
+  const handleLogin = (email: string, role: string) => {
+    const userData = { email, role };
+    setUser(userData);
+    localStorage.setItem('dict_user', JSON.stringify(userData));
+    navigate('/');
+  };
+
+  const handleLogout = () => {
+    setUser(null);
+    localStorage.removeItem('dict_user');
+    navigate('/login');
+  };
+
+  const isAdmin = user?.role === 'admin';
+
+  return (
+    <>
+      {/* Global Header for Auth */}
+      <div className="fixed top-6 right-6 z-50">
+        {user ? (
+          <div className="flex items-center gap-4 bg-white p-2 pr-4 rounded-full shadow-sm border border-slate-100">
+            <div className="w-8 h-8 bg-blue-100 rounded-full flex items-center justify-center text-blue-600 font-bold">
+              {user.email.charAt(0).toUpperCase()}
+            </div>
+            <div className="flex flex-col">
+              <span className="text-xs font-bold text-slate-900">{user.email.split('@')[0]}</span>
+              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">{isAdmin ? 'Admin' : 'Student'}</span>
+            </div>
+            <button onClick={handleLogout} className="ml-2 text-slate-400 hover:text-red-600 transition-colors" title="Sign Out">
+              <X size={16} />
+            </button>
+          </div>
+        ) : (
+          <button
+            onClick={() => navigate('/login')}
+            className="bg-white text-slate-900 px-6 py-2.5 rounded-full font-bold text-sm shadow-sm border border-slate-200 hover:bg-slate-50 transition-colors"
+          >
+            Sign In
+          </button>
+        )}
+      </div>
+
+      <Routes>
+        <Route path="/login" element={user ? <Navigate to="/" /> : <Login onLogin={handleLogin} />} />
+        <Route path="/" element={<DictionaryApp isAdmin={isAdmin} />} />
+        {/* Redirect any unknown routes (like /settings) to home */}
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+    </>
   );
 }
